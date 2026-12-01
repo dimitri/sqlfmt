@@ -88,7 +88,7 @@ func TestParseAnalyzePlanWithBranching(t *testing.T) {
 		t.Fatalf("unexpected root: %+v", limit)
 	}
 	sort := limit.Children[0]
-	if sort.RowsEstimate == nil || sort.RowsActual == nil || *sort.RowsEstimate == *sort.RowsActual {
+	if sort.RowsEstimate == nil || sort.RowsActual == nil || float64(*sort.RowsEstimate) == *sort.RowsActual {
 		t.Fatalf("expected Sort's estimate/actual rows to differ, got %+v", sort)
 	}
 	mergeJoin := sort.Children[0].Children[0]

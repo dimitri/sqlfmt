@@ -45,7 +45,7 @@ type Node struct {
 	CostStart    *float64
 	CostEnd      *float64
 	RowsEstimate *int64
-	RowsActual   *int64 // nil when ANALYZE wasn't used
+	RowsActual   *float64 // per loop; nil when ANALYZE wasn't used
 	TimeActual   *float64
 	Loops        *int64
 	// Props are the node's indented property lines in document order.
@@ -145,7 +145,16 @@ func HasPlan(text string) bool {
 // planLineRE recognizes a plan node line has the general
 // "(cost=..)" or "(cost=.. rows=.. width=..)" parenthetical.
 var costScanner = regexp.MustCompile(`\(cost=([0-9.]+)\.\.([0-9.]+) rows=(\d+) width=(\d+)\)`)
-var actualScanner = regexp.MustCompile(`\(actual time=[0-9.]+\.\.([0-9.]+) rows=(\d+) loops=(\d+)\)`)
+
+// actualScanner matches ANALYZE's parenthetical. TIMING OFF drops the
+// time= pair, and rows= is an integer up to PostgreSQL 17 and a per-loop
+// average with two decimals from 18 on.
+var actualScanner = regexp.MustCompile(`\(actual (?:time=[0-9.]+\.\.([0-9.]+) )?rows=([0-9.]+) loops=(\d+)\)`)
+
+// neverExecuted is what ANALYZE prints in place of the actual block for a
+// node that no loop reached.
+const neverExecuted = "(never executed)"
+
 var planningTimeRE = regexp.MustCompile(`^Planning Time:\s*([0-9.]+)\s*ms`)
 var executionTimeRE = regexp.MustCompile(`^Execution Time:\s*([0-9.]+)\s*ms`)
 var arrowRE = regexp.MustCompile(`^(\s*)->\s+`)
@@ -438,13 +447,26 @@ func parseNodeLine(text string) *Node {
 		node.RowsEstimate = &rows
 		rest = rest[:strings.Index(rest, m[0])]
 	}
+	// The actual block is cut off the node's name on its own account: under
+	// COSTS OFF there is no cost block in front of it to cut at.
 	if m := actualScanner.FindStringSubmatch(text); m != nil {
-		t, _ := strconv.ParseFloat(m[1], 64)
-		rows, _ := strconv.ParseInt(m[2], 10, 64)
+		if m[1] != "" {
+			t, _ := strconv.ParseFloat(m[1], 64)
+			node.TimeActual = &t
+		}
+		rows, _ := strconv.ParseFloat(m[2], 64)
 		loops, _ := strconv.ParseInt(m[3], 10, 64)
-		node.TimeActual = &t
 		node.RowsActual = &rows
 		node.Loops = &loops
+		rest, _, _ = strings.Cut(rest, m[0])
+	} else if strings.Contains(text, neverExecuted) {
+		// Zero rows and zero loops, as FORMAT JSON reports it. The TEXT
+		// line does not say whether TIMING was on, so no time is recorded.
+		var rows float64
+		var loops int64
+		node.RowsActual = &rows
+		node.Loops = &loops
+		rest, _, _ = strings.Cut(rest, neverExecuted)
 	}
 
 	rest = strings.TrimSpace(rest)

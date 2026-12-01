@@ -101,7 +101,7 @@ func TestJSONMatchesText(t *testing.T) {
 		if !eqFloat(a.CostStart, b.CostStart) || !eqFloat(a.CostEnd, b.CostEnd) {
 			t.Errorf("%s: costs differ", path)
 		}
-		if !eqInt(a.RowsEstimate, b.RowsEstimate) || !eqInt(a.RowsActual, b.RowsActual) {
+		if !eqInt(a.RowsEstimate, b.RowsEstimate) || !eqFloat(a.RowsActual, b.RowsActual) {
 			t.Errorf("%s: rows differ", path)
 		}
 		if !eqFloat(a.TimeActual, b.TimeActual) {

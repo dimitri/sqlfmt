@@ -82,7 +82,7 @@ func jsonNode(m map[string]any) *Node {
 	if v, ok := jsonInt(m, "Plan Rows"); ok {
 		n.RowsEstimate = &v
 	}
-	if v, ok := jsonInt(m, "Actual Rows"); ok {
+	if v, ok := jsonFloat(m, "Actual Rows"); ok {
 		n.RowsActual = &v
 	}
 	if v, ok := jsonFloat(m, "Actual Total Time"); ok {
