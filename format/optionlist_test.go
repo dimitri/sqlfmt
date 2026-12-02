@@ -103,6 +103,20 @@ func TestMaintenanceOptionNamesAreLowercased(t *testing.T) {
 			src:  "VACUUM (NOSUCHOPT) t;",
 			want: "vacuum (NOSUCHOPT) t;\n",
 		},
+		{
+			// Rule 4: no space between a name and its opening paren. The
+			// column list VACUUM and ANALYZE take after a table reads the
+			// same way a function's argument list does, and the parser
+			// accepts it with or without the space.
+			name: "a column list closes up against its table, per rule 4",
+			src:  "VACUUM ANALYZE geoname (population, elevation);",
+			want: "vacuum analyze geoname(population, elevation);\n",
+		},
+		{
+			name: "the same with an option list in front of it",
+			src:  "ANALYZE (VERBOSE) geoname (population);",
+			want: "analyze (verbose) geoname(population);\n",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
