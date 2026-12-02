@@ -157,6 +157,11 @@ func formatStatement(toks []Token) string {
 		body = trimTokens(toks[:len(toks)-1])
 	}
 
+	// Option names first, so every layout below -- and the default arm,
+	// which is where VACUUM, ANALYZE and REINDEX land -- renders a list
+	// already in house style.
+	body = lowerStatementOptions(body)
+
 	kw := statementKeyword(toks)
 	var lines []string
 	switch kw {
@@ -746,7 +751,6 @@ func ddlClauseBounds(toks []Token) []ddlBound {
 // to an unpadded prefix line plus that statement formatted as it would be
 // on its own.
 func layoutExplain(toks []Token) []string {
-	toks = lowerExplainOptions(toks)
 	prefix, rest := splitExplainPrefix(toks)
 
 	// "explain" with nothing after it is not a statement we can improve on.
@@ -775,71 +779,114 @@ func layoutExplain(toks []Token) []string {
 	return append([]string{head}, strings.Split(formatStatement(rest), "\n")...)
 }
 
-// explainBooleans are the words EXPLAIN accepts for an option declared
-// "boolean" in the grammar. The digits 1 and 0 are also accepted and need no
-// entry: they have no case to normalise.
-var explainBooleans = []string{"on", "off", "true", "false"}
+// optionBooleans are the words a command accepts for an option its grammar
+// declares "boolean". The digits 1 and 0 are also accepted and need no entry:
+// they have no case to normalise.
+var optionBooleans = []string{"on", "off", "true", "false"}
 
-// explainOptions is EXPLAIN's option list as the grammar gives it: each
-// option name, against the words it accepts as its value. An option with no
-// value is spelled by its name alone, so every entry here is also valid on
-// its own.
+// statementOptions is the parenthesized option list of every command that
+// has one, as the grammar gives it: the command, then each option name,
+// then the words that option accepts as its value. An option whose value is
+// the author's own -- a tablespace name, a row count, a size -- maps to no
+// words at all, so its name is lowercased and its value is left exactly as
+// written.
 //
 // This table exists instead of the obvious fix, which would be to add
-// BUFFERS, FORMAT, TIMING and the rest to the lexer's keyword list and let
-// rule 1 lowercase them with everything else. That fix is wrong, and quietly
-// so. None of these words is a keyword in PostgreSQL: they are unreserved
-// names that mean "option" only between EXPLAIN's parentheses and mean
-// whatever the author says everywhere else. TEXT is a type, and
-// "value::TEXT" is a cast, not an option. FORMAT is a function
-// (format('%s', x)). TIMING, SUMMARY, MEMORY, WAL and COSTS are all
-// perfectly ordinary column names, and a lexer that called them keywords
-// would lowercase someone's "WAL" column, and worse, would hand the layout a
-// TokKeyword where it expects a name -- which is how "select explain from t"
-// nearly became two statements before rule 19's matcher was pinned to the
-// start of a statement.
+// BUFFERS, FREEZE, SKIP_LOCKED and the rest to the lexer's keyword list and
+// let rule 1 lowercase them with everything else. That fix is wrong, and
+// quietly so. Almost none of these words is a keyword in PostgreSQL: they
+// are unreserved names that mean "option" inside one command's parentheses
+// and mean whatever the author says everywhere else. TEXT is a type, so
+// "value::TEXT" is a cast. FORMAT is a function. TIMING, SUMMARY, MEMORY,
+// WAL, COSTS, TRUNCATE and PARALLEL are all perfectly ordinary column names,
+// and a lexer that called them keywords would lowercase someone's WAL
+// column, and worse, would hand the layout a TokKeyword where it expects a
+// name -- which is how "select explain from t" nearly became two statements
+// before rule 19's matcher was pinned to the start of a statement.
 //
 // Parsing the option list instead keeps the scope exactly as wide as the
 // grammar makes it: these words are lowercased where they are option names
 // and left alone where they are identifiers, because the position in the
 // grammar, not the spelling, is what makes them option names.
-var explainOptions = map[string][]string{
-	"analyze":      explainBooleans,
-	"verbose":      explainBooleans,
-	"costs":        explainBooleans,
-	"settings":     explainBooleans,
-	"generic_plan": explainBooleans,
-	"buffers":      explainBooleans,
-	"serialize":    {"none", "text", "binary"},
-	"wal":          explainBooleans,
-	"timing":       explainBooleans,
-	"summary":      explainBooleans,
-	"memory":       explainBooleans,
-	"format":       {"text", "xml", "json", "yaml"},
+var statementOptions = map[string]map[string][]string{
+	"explain": {
+		"analyze":      optionBooleans,
+		"verbose":      optionBooleans,
+		"costs":        optionBooleans,
+		"settings":     optionBooleans,
+		"generic_plan": optionBooleans,
+		"buffers":      optionBooleans,
+		"serialize":    {"none", "text", "binary"},
+		"wal":          optionBooleans,
+		"timing":       optionBooleans,
+		"summary":      optionBooleans,
+		"memory":       optionBooleans,
+		"format":       {"text", "xml", "json", "yaml"},
+	},
+	"vacuum": {
+		"full":                  optionBooleans,
+		"freeze":                optionBooleans,
+		"verbose":               optionBooleans,
+		"analyze":               optionBooleans,
+		"disable_page_skipping": optionBooleans,
+		"skip_locked":           optionBooleans,
+		"index_cleanup":         {"auto", "on", "off", "true", "false"},
+		"process_main":          optionBooleans,
+		"process_toast":         optionBooleans,
+		"truncate":              optionBooleans,
+		"parallel":              nil, // an integer
+		"skip_database_stats":   optionBooleans,
+		"only_database_stats":   optionBooleans,
+		"buffer_usage_limit":    nil, // a size, with its own unit
+	},
+	"analyze": {
+		"verbose":            optionBooleans,
+		"skip_locked":        optionBooleans,
+		"buffer_usage_limit": nil, // a size, with its own unit
+	},
+	"reindex": {
+		"concurrently": optionBooleans,
+		"tablespace":   nil, // the author's own name for it
+		"verbose":      optionBooleans,
+	},
 }
 
-// lowerExplainOptions returns toks with the option names and option values
-// of a leading EXPLAIN lowercased, per STYLE.md rule 1. toks is returned
-// unchanged, and not copied, when there is nothing to lower.
+// legacyOptionWords are the words each command accepts in the older spelling
+// that predates its option list: "explain analyze verbose select ...",
+// "vacuum full freeze verbose analyze t", "analyze verbose t". Listing them
+// per command is what makes consuming them precise rather than a guess about
+// where the statement's arguments start.
 //
-// It covers both spellings splitExplainPrefix knows: the parenthesized list
-// ("explain (analyze, buffers)") and the legacy bare form the grammar still
-// accepts ("explain analyze verbose select ..."), whose only two words are
-// ANALYZE and VERBOSE.
+// REINDEX has no entry on purpose. Its words -- TABLE, SCHEMA, INDEX,
+// CONCURRENTLY -- follow the command rather than standing in for an option
+// list, and the lexer already has them, so rule 1 reaches them already.
+var legacyOptionWords = map[string][]string{
+	"explain": {"analyze", "verbose"},
+	"vacuum":  {"full", "freeze", "verbose", "analyze"},
+	"analyze": {"verbose"},
+}
+
+// lowerStatementOptions returns toks with the option names and option values
+// of a leading EXPLAIN, VACUUM, ANALYZE or REINDEX lowercased, per STYLE.md
+// rule 1. toks is returned unchanged, and not copied, when there is nothing
+// to lower -- which is the overwhelmingly common case.
 //
 // A word this does not recognise is left as the author typed it. A later
-// PostgreSQL will add options to this list, and printing an unknown word
+// PostgreSQL will add options to these lists, and printing an unknown word
 // unchanged is the honest answer until someone adds it here -- the
 // alternative, lowercasing whatever sits in an option slot, would also
 // rewrite the operand of a syntax error.
-func lowerExplainOptions(toks []Token) []Token {
-	if len(toks) < 2 || toks[0].Lower != "explain" {
+func lowerStatementOptions(toks []Token) []Token {
+	if len(toks) < 2 || toks[0].Kind != TokKeyword {
+		return toks
+	}
+	options, ok := statementOptions[toks[0].Lower]
+	if !ok {
 		return toks
 	}
 
-	// Copy on first change, so the overwhelmingly common case -- an option
-	// list already in house style -- allocates nothing and the caller's
-	// tokens are never written through.
+	// Copy on first change, so a list already in house style allocates
+	// nothing and the caller's tokens are never written through.
 	out := toks
 	lower := func(i int) {
 		if toks[i].Text == toks[i].Lower {
@@ -852,10 +899,11 @@ func lowerExplainOptions(toks []Token) []Token {
 	}
 
 	if toks[1].Text != "(" {
-		// The legacy form: ANALYZE and VERBOSE, in any order, until the
-		// statement being explained starts.
-		for i := 1; i < len(toks); i++ {
-			if toks[i].Lower != "analyze" && toks[i].Lower != "verbose" {
+		// The older spelling: this command's option words, in any order,
+		// until its arguments start.
+		words := legacyOptionWords[toks[0].Lower]
+		for i := 1; i < len(toks) && len(words) > 0; i++ {
+			if !containsWord(words, toks[i].Lower) {
 				break
 			}
 			lower(i)
@@ -878,7 +926,7 @@ func lowerExplainOptions(toks []Token) []Token {
 		if name.Kind != TokKeyword && name.Kind != TokIdent {
 			return
 		}
-		values, ok := explainOptions[name.Lower]
+		values, ok := options[name.Lower]
 		if !ok {
 			return
 		}
@@ -890,11 +938,8 @@ func lowerExplainOptions(toks []Token) []Token {
 		if value.Kind != TokKeyword && value.Kind != TokIdent {
 			return // a number, a string: no case to normalise
 		}
-		for _, v := range values {
-			if value.Lower == v {
-				lower(item[1])
-				break
-			}
+		if containsWord(values, value.Lower) {
+			lower(item[1])
 		}
 	}
 	for i := 2; i < len(toks); i++ {
@@ -905,7 +950,7 @@ func lowerExplainOptions(toks []Token) []Token {
 			flush()
 			return out
 		case "(":
-			return out // not a shape EXPLAIN's option list has
+			return out // not a shape an option list has
 		default:
 			if !isNonLayout(toks[i]) {
 				item = append(item, i)
@@ -916,8 +961,19 @@ func lowerExplainOptions(toks []Token) []Token {
 	return out
 }
 
+// containsWord reports whether words holds w. The lists it is asked about
+// have at most a handful of entries, so a scan beats a map per option.
+func containsWord(words []string, w string) bool {
+	for _, c := range words {
+		if c == w {
+			return true
+		}
+	}
+	return false
+}
+
 // sameSlice reports whether a and b share a backing array, which is how
-// lowerExplainOptions tells "no copy taken yet" from "copy taken".
+// lowerStatementOptions tells "no copy taken yet" from "copy taken".
 func sameSlice(a, b []Token) bool {
 	return len(a) == len(b) && (len(a) == 0 || &a[0] == &b[0])
 }

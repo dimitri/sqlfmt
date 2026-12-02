@@ -347,7 +347,7 @@ func TestExplainOptionNamesAreLowercased(t *testing.T) {
 }
 
 // TestExplainOptionLoweringIsIdempotentAndAllocationFree asserts the two
-// properties the copy-on-change in lowerExplainOptions exists for: a list
+// properties the copy-on-change in lowerStatementOptions exists for: a list
 // already in house style is returned as the very same slice, and running the
 // formatter over its own output changes nothing.
 func TestExplainOptionLoweringIsIdempotentAndAllocationFree(t *testing.T) {
@@ -361,7 +361,7 @@ func TestExplainOptionLoweringIsIdempotentAndAllocationFree(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Lex: %v", err)
 	}
-	if out := lowerExplainOptions(toks); !sameSlice(out, toks) {
+	if out := lowerStatementOptions(toks); !sameSlice(out, toks) {
 		t.Error("a list already lowercase was copied; copy-on-change did not hold")
 	}
 }

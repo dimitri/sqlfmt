@@ -71,6 +71,27 @@ fixture's current content.
    psql-transcript/docs-quote files). `count(*)`, `coalesce(...)`,
    `row_number() over(...)`, `extract('year' from races.date)`.
 
+   This reaches inside a command's option list, where the names are not
+   keywords at all: `explain (analyze, buffers, format text)`,
+   `vacuum (full, freeze, verbose, analyze) t`,
+   `vacuum (index_cleanup auto, parallel 4) t`,
+   `analyze (verbose, skip_locked) t`, `reindex (concurrently, verbose) table t`.
+   EXPLAIN, VACUUM, ANALYZE and REINDEX are the four commands that take one.
+
+   The lists are lowercased by parsing them against the grammar, not by
+   adding their words to the lexer's keyword table, because outside those
+   parentheses the words are ordinary names: `TEXT` is a type and
+   `value::TEXT` a cast, `format` is a function, and `TIMING`, `SUMMARY`,
+   `MEMORY`, `WAL`, `COSTS`, `TRUNCATE`, `FREEZE`, `VERBOSE` and
+   `SKIP_LOCKED` are all perfectly good column names, which keep whatever
+   case the author gave them. Values follow the same line: a word the option
+   accepts is lowercased (`costs off`, `format json`, `index_cleanup auto`),
+   while a value that is the author's own — a tablespace name, a row count, a
+   size — is left exactly as written (`tablespace MyFastSpace`, `parallel 4`,
+   `buffer_usage_limit '256 kB'`). An option name a given version does not
+   know is also left as typed, so a future PostgreSQL option reads back the
+   way it was written.
+
 2. **Indentation**: spaces only, never tabs (343 files, exactly 1 contains a
    tab, and it's inside a `LANGUAGE xslt` header that also uses uppercase —
    itself `pg_dump`-style output, not hand-typed).
@@ -387,16 +408,10 @@ fixture's current content.
     The option list is the clause's body, so its length never affects the
     river — only the word `explain` does.
 
-    Rule 1 reaches inside the parentheses: the option names and the words
-    they take as values are lowercased — `explain (analyze, buffers, format
-    text)`, never `explain (analyze, BUFFERS, FORMAT TEXT)`. This is done by
-    parsing the option list against the grammar, not by calling these words
-    keywords, because outside those parentheses they are not keywords at all:
-    `TEXT` is a type, `format` is a function, and `TIMING`, `SUMMARY`,
-    `MEMORY`, `WAL` and `COSTS` are ordinary column names, all of which keep
-    whatever case the author gave them. An option name this version does not
-    know is also left as typed, so a future PostgreSQL option reads back
-    exactly as it was written.
+    The option list is lowercased per rule 1 — `explain (analyze, buffers,
+    format text)`, never `explain (analyze, BUFFERS, FORMAT TEXT)` — and the
+    word `explain` itself is lowercased whether or not the statement it wraps
+    can join the river.
 
     The `EXPLAIN` line always breaks, even where the whole statement would
     otherwise fit inline per rule 17: what is being explained should read as
