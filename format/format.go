@@ -746,6 +746,7 @@ func ddlClauseBounds(toks []Token) []ddlBound {
 // to an unpadded prefix line plus that statement formatted as it would be
 // on its own.
 func layoutExplain(toks []Token) []string {
+	toks = lowerExplainOptions(toks)
 	prefix, rest := splitExplainPrefix(toks)
 
 	// "explain" with nothing after it is not a statement we can improve on.
@@ -765,6 +766,153 @@ func layoutExplain(toks []Token) []string {
 		head += " " + plainJoin(prefix[1:])
 	}
 	return append([]string{head}, strings.Split(formatStatement(rest), "\n")...)
+}
+
+// explainBooleans are the words EXPLAIN accepts for an option declared
+// "boolean" in the grammar. The digits 1 and 0 are also accepted and need no
+// entry: they have no case to normalise.
+var explainBooleans = []string{"on", "off", "true", "false"}
+
+// explainOptions is EXPLAIN's option list as the grammar gives it: each
+// option name, against the words it accepts as its value. An option with no
+// value is spelled by its name alone, so every entry here is also valid on
+// its own.
+//
+// This table exists instead of the obvious fix, which would be to add
+// BUFFERS, FORMAT, TIMING and the rest to the lexer's keyword list and let
+// rule 1 lowercase them with everything else. That fix is wrong, and quietly
+// so. None of these words is a keyword in PostgreSQL: they are unreserved
+// names that mean "option" only between EXPLAIN's parentheses and mean
+// whatever the author says everywhere else. TEXT is a type, and
+// "value::TEXT" is a cast, not an option. FORMAT is a function
+// (format('%s', x)). TIMING, SUMMARY, MEMORY, WAL and COSTS are all
+// perfectly ordinary column names, and a lexer that called them keywords
+// would lowercase someone's "WAL" column, and worse, would hand the layout a
+// TokKeyword where it expects a name -- which is how "select explain from t"
+// nearly became two statements before rule 19's matcher was pinned to the
+// start of a statement.
+//
+// Parsing the option list instead keeps the scope exactly as wide as the
+// grammar makes it: these words are lowercased where they are option names
+// and left alone where they are identifiers, because the position in the
+// grammar, not the spelling, is what makes them option names.
+var explainOptions = map[string][]string{
+	"analyze":      explainBooleans,
+	"verbose":      explainBooleans,
+	"costs":        explainBooleans,
+	"settings":     explainBooleans,
+	"generic_plan": explainBooleans,
+	"buffers":      explainBooleans,
+	"serialize":    {"none", "text", "binary"},
+	"wal":          explainBooleans,
+	"timing":       explainBooleans,
+	"summary":      explainBooleans,
+	"memory":       explainBooleans,
+	"format":       {"text", "xml", "json", "yaml"},
+}
+
+// lowerExplainOptions returns toks with the option names and option values
+// of a leading EXPLAIN lowercased, per STYLE.md rule 1. toks is returned
+// unchanged, and not copied, when there is nothing to lower.
+//
+// It covers both spellings splitExplainPrefix knows: the parenthesized list
+// ("explain (analyze, buffers)") and the legacy bare form the grammar still
+// accepts ("explain analyze verbose select ..."), whose only two words are
+// ANALYZE and VERBOSE.
+//
+// A word this does not recognise is left as the author typed it. A later
+// PostgreSQL will add options to this list, and printing an unknown word
+// unchanged is the honest answer until someone adds it here -- the
+// alternative, lowercasing whatever sits in an option slot, would also
+// rewrite the operand of a syntax error.
+func lowerExplainOptions(toks []Token) []Token {
+	if len(toks) < 2 || toks[0].Lower != "explain" {
+		return toks
+	}
+
+	// Copy on first change, so the overwhelmingly common case -- an option
+	// list already in house style -- allocates nothing and the caller's
+	// tokens are never written through.
+	out := toks
+	lower := func(i int) {
+		if toks[i].Text == toks[i].Lower {
+			return
+		}
+		if sameSlice(out, toks) {
+			out = append([]Token(nil), toks...)
+		}
+		out[i].Text = out[i].Lower
+	}
+
+	if toks[1].Text != "(" {
+		// The legacy form: ANALYZE and VERBOSE, in any order, until the
+		// statement being explained starts.
+		for i := 1; i < len(toks); i++ {
+			if toks[i].Lower != "analyze" && toks[i].Lower != "verbose" {
+				break
+			}
+			lower(i)
+		}
+		return out
+	}
+
+	// The parenthesized form. Each item is a name and at most one value;
+	// items are separated by commas and the list ends at the ")" that
+	// matches the "(". Anything with a shape the grammar does not have --
+	// a nested paren, three words in one item -- is left alone rather than
+	// guessed at.
+	item := []int{}
+	flush := func() {
+		defer func() { item = item[:0] }()
+		if len(item) == 0 || len(item) > 2 {
+			return
+		}
+		name := toks[item[0]]
+		if name.Kind != TokKeyword && name.Kind != TokIdent {
+			return
+		}
+		values, ok := explainOptions[name.Lower]
+		if !ok {
+			return
+		}
+		lower(item[0])
+		if len(item) == 1 {
+			return
+		}
+		value := toks[item[1]]
+		if value.Kind != TokKeyword && value.Kind != TokIdent {
+			return // a number, a string: no case to normalise
+		}
+		for _, v := range values {
+			if value.Lower == v {
+				lower(item[1])
+				break
+			}
+		}
+	}
+	for i := 2; i < len(toks); i++ {
+		switch toks[i].Text {
+		case ",":
+			flush()
+		case ")":
+			flush()
+			return out
+		case "(":
+			return out // not a shape EXPLAIN's option list has
+		default:
+			if !isNonLayout(toks[i]) {
+				item = append(item, i)
+			}
+		}
+	}
+	flush()
+	return out
+}
+
+// sameSlice reports whether a and b share a backing array, which is how
+// lowerExplainOptions tells "no copy taken yet" from "copy taken".
+func sameSlice(a, b []Token) bool {
+	return len(a) == len(b) && (len(a) == 0 || &a[0] == &b[0])
 }
 
 // splitExplainPrefix splits "explain [ (opts) | analyze verbose ]" off the

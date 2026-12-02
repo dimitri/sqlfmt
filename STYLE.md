@@ -387,6 +387,17 @@ fixture's current content.
     The option list is the clause's body, so its length never affects the
     river — only the word `explain` does.
 
+    Rule 1 reaches inside the parentheses: the option names and the words
+    they take as values are lowercased — `explain (analyze, buffers, format
+    text)`, never `explain (analyze, BUFFERS, FORMAT TEXT)`. This is done by
+    parsing the option list against the grammar, not by calling these words
+    keywords, because outside those parentheses they are not keywords at all:
+    `TEXT` is a type, `format` is a function, and `TIMING`, `SUMMARY`,
+    `MEMORY`, `WAL` and `COSTS` are ordinary column names, all of which keep
+    whatever case the author gave them. An option name this version does not
+    know is also left as typed, so a future PostgreSQL option reads back
+    exactly as it was written.
+
     The `EXPLAIN` line always breaks, even where the whole statement would
     otherwise fit inline per rule 17: what is being explained should read as
     a statement, not as an argument.
