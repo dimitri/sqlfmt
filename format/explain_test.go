@@ -247,3 +247,172 @@ func TestExplainKeywordAsColumnName(t *testing.T) {
 		t.Errorf("column named explain mangled:\n%s", got)
 	}
 }
+
+// TestExplainOptionNamesAreLowercased covers STYLE.md rule 1 reaching inside
+// EXPLAIN's parentheses.
+//
+// It did not, for a reason worth keeping written down: the option names are
+// not keywords. ANALYZE is one -- it is also a statement -- so the formatter
+// lowercased that word and left BUFFERS, FORMAT and TEXT exactly as typed,
+// emitting "explain (analyze, BUFFERS)": one word of a list in house style
+// and the rest shouting. Three TAOP courses carried sixteen of those lines.
+//
+// The fix parses the option list rather than teaching the lexer these words,
+// and the last two cases here are why. FORMAT, TIMING, WAL and MEMORY are
+// ordinary names outside the parentheses, and TEXT is a type; a lexer that
+// called them keywords would rewrite a column and a cast.
+func TestExplainOptionNamesAreLowercased(t *testing.T) {
+	cases := []struct {
+		name string
+		src  string
+		want string
+	}{
+		{
+			name: "the list the courses had",
+			src:  "EXPLAIN (ANALYZE, BUFFERS) select a from t;",
+			want: "explain (analyze, buffers)\n select a\n   from t;\n",
+		},
+		{
+			// FORMAT takes a word rather than a boolean, and both halves
+			// belong to the option.
+			name: "an option whose value is a format name",
+			src:  "explain (ANALYZE, BUFFERS, FORMAT TEXT) select a from t;",
+			want: "explain (analyze, buffers, format text)\n select a\n   from t;\n",
+		},
+		{
+			name: "boolean values, spelled as words",
+			src:  "explain (COSTS OFF, TIMING OFF, SUMMARY ON) select a from t;",
+			want: "explain (costs off, timing off, summary on)\n select a\n   from t;\n",
+		},
+		{
+			name: "true and false are booleans too",
+			src:  "explain (BUFFERS TRUE, WAL FALSE) select a from t;",
+			want: "explain (buffers true, wal false)\n select a\n   from t;\n",
+		},
+		{
+			name: "SERIALIZE takes its own three words",
+			src:  "explain (SERIALIZE BINARY) select a from t;",
+			want: "explain (serialize binary)\n select a\n   from t;\n",
+		},
+		{
+			name: "the newer options are in the table as well",
+			src:  "explain (GENERIC_PLAN, MEMORY, SETTINGS) select a from t;",
+			want: "explain (generic_plan, memory, settings)\n select a\n   from t;\n",
+		},
+		{
+			// A boolean may be written 1 or 0, which has no case to change.
+			name: "a numeric boolean is left alone",
+			src:  "explain (BUFFERS 1) select a from t;",
+			want: "explain (buffers 1)\n select a\n   from t;\n",
+		},
+		{
+			// The bare form the grammar still accepts, whose only two
+			// words are these.
+			name: "the legacy form without parentheses",
+			src:  "explain ANALYZE VERBOSE select a from t;",
+			want: "explain analyze verbose\n select a\n   from t;\n",
+		},
+		{
+			// A later PostgreSQL will add options. Printing a word we do
+			// not know unchanged is honest; lowercasing whatever sits in an
+			// option slot would also rewrite the operand of a typo.
+			name: "an option this version does not know is left as typed",
+			src:  "explain (NOSUCHOPTION) select a from t;",
+			want: "explain (NOSUCHOPTION)\n select a\n   from t;\n",
+		},
+		{
+			// The whole argument for parsing rather than lexing: every one
+			// of these words is an identifier here, and TEXT is a type.
+			name: "the same words outside the parentheses are untouched",
+			src:  "select FORMAT, TIMING, WAL, MEMORY from t where x::TEXT = 'a';",
+			want: "select FORMAT, TIMING, WAL, MEMORY\n  from t\n where x::TEXT = 'a';\n",
+		},
+		{
+			// The payload that cannot join the river takes the other path
+			// out of layoutExplain, and has to lowercase the same way.
+			name: "a WITH payload, which does not join the river",
+			src:  "explain (ANALYZE, BUFFERS) with x as (select 1) select * from x;",
+			want: "explain (analyze, buffers)\n" +
+				"with x as (\n  select 1\n)\n" +
+				"select * from x;\n",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := fmtOne(t, tc.src); got != tc.want {
+				t.Errorf("Format(%q) =\n%q\nwant\n%q", tc.src, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestExplainOptionLoweringIsIdempotentAndAllocationFree asserts the two
+// properties the copy-on-change in lowerStatementOptions exists for: a list
+// already in house style is returned as the very same slice, and running the
+// formatter over its own output changes nothing.
+func TestExplainOptionLoweringIsIdempotentAndAllocationFree(t *testing.T) {
+	src := "explain (analyze, buffers, format text) select a from t;"
+	once := fmtOne(t, src)
+	if twice := fmtOne(t, once); twice != once {
+		t.Errorf("not idempotent:\nfirst  %q\nsecond %q", once, twice)
+	}
+
+	toks, err := Lex([]byte(src))
+	if err != nil {
+		t.Fatalf("Lex: %v", err)
+	}
+	if out := lowerStatementOptions(toks); !sameSlice(out, toks) {
+		t.Error("a list already lowercase was copied; copy-on-change did not hold")
+	}
+}
+
+// TestExplainKeywordIsLowercasedOnEitherPath pins rule 1 to the word
+// "explain" itself on both ways out of layoutExplain.
+//
+// The river path renders every token through renderTokenText, which
+// lowercases keywords, and so got this right from the start. The fallback
+// path -- the one a WITH payload or an "explain execute" takes -- built its
+// first word from prefix[0].Text and skipped that function, so the same file
+// could hold "explain (analyze, buffers)" above a SELECT and "EXPLAIN
+// (analyze, buffers)" above a WITH. Found by formatting a course's queries
+// and diffing against the hand-corrected versions: 24 of 25 matched, and
+// this was the 25th.
+func TestExplainKeywordIsLowercasedOnEitherPath(t *testing.T) {
+	cases := []struct {
+		name string
+		src  string
+		want string
+	}{
+		{
+			name: "river path, SELECT payload",
+			src:  "EXPLAIN (analyze, buffers) select a from t;",
+			want: "explain (analyze, buffers)\n select a\n   from t;\n",
+		},
+		{
+			name: "fallback path, WITH payload",
+			src:  "EXPLAIN (analyze, buffers) with x as (select 1) select * from x;",
+			want: "explain (analyze, buffers)\n" +
+				"with x as (\n  select 1\n)\n" +
+				"select * from x;\n",
+		},
+		{
+			name: "fallback path, a payload that is not a query at all",
+			src:  "EXPLAIN (analyze) execute p(1);",
+			want: "explain (analyze)\nexecute p(1);\n",
+		},
+		{
+			name: "fallback path, legacy bare form",
+			src:  "EXPLAIN ANALYZE with x as (select 1) select * from x;",
+			want: "explain analyze\n" +
+				"with x as (\n  select 1\n)\n" +
+				"select * from x;\n",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := fmtOne(t, tc.src); got != tc.want {
+				t.Errorf("Format(%q) =\n%q\nwant\n%q", tc.src, got, tc.want)
+			}
+		})
+	}
+}
