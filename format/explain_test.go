@@ -365,3 +365,54 @@ func TestExplainOptionLoweringIsIdempotentAndAllocationFree(t *testing.T) {
 		t.Error("a list already lowercase was copied; copy-on-change did not hold")
 	}
 }
+
+// TestExplainKeywordIsLowercasedOnEitherPath pins rule 1 to the word
+// "explain" itself on both ways out of layoutExplain.
+//
+// The river path renders every token through renderTokenText, which
+// lowercases keywords, and so got this right from the start. The fallback
+// path -- the one a WITH payload or an "explain execute" takes -- built its
+// first word from prefix[0].Text and skipped that function, so the same file
+// could hold "explain (analyze, buffers)" above a SELECT and "EXPLAIN
+// (analyze, buffers)" above a WITH. Found by formatting a course's queries
+// and diffing against the hand-corrected versions: 24 of 25 matched, and
+// this was the 25th.
+func TestExplainKeywordIsLowercasedOnEitherPath(t *testing.T) {
+	cases := []struct {
+		name string
+		src  string
+		want string
+	}{
+		{
+			name: "river path, SELECT payload",
+			src:  "EXPLAIN (analyze, buffers) select a from t;",
+			want: "explain (analyze, buffers)\n select a\n   from t;\n",
+		},
+		{
+			name: "fallback path, WITH payload",
+			src:  "EXPLAIN (analyze, buffers) with x as (select 1) select * from x;",
+			want: "explain (analyze, buffers)\n" +
+				"with x as (\n  select 1\n)\n" +
+				"select * from x;\n",
+		},
+		{
+			name: "fallback path, a payload that is not a query at all",
+			src:  "EXPLAIN (analyze) execute p(1);",
+			want: "explain (analyze)\nexecute p(1);\n",
+		},
+		{
+			name: "fallback path, legacy bare form",
+			src:  "EXPLAIN ANALYZE with x as (select 1) select * from x;",
+			want: "explain analyze\n" +
+				"with x as (\n  select 1\n)\n" +
+				"select * from x;\n",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := fmtOne(t, tc.src); got != tc.want {
+				t.Errorf("Format(%q) =\n%q\nwant\n%q", tc.src, got, tc.want)
+			}
+		})
+	}
+}

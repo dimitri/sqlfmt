@@ -761,7 +761,14 @@ func layoutExplain(toks []Token) []string {
 	// plainJoin would render "explain(analyze)" -- spaceBetween treats "("
 	// after a name as a call, per STYLE.md rule 4. The option list is not a
 	// call, so the space goes in here.
-	head := prefix[0].Text
+	// renderTokenText, not prefix[0].Text: "explain" is a keyword, and rule
+	// 1 lowercases it. The river path above gets that for free, because
+	// every token on it is rendered through renderTokenText; this path
+	// built its first word by hand and so skipped the one function that
+	// applies the rule. The split showed up as "EXPLAIN (analyze, buffers)"
+	// in front of a WITH and "explain (analyze, buffers)" in front of a
+	// SELECT, in the same file.
+	head := renderTokenText(prefix[0])
 	if len(prefix) > 1 {
 		head += " " + plainJoin(prefix[1:])
 	}
