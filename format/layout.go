@@ -278,6 +278,9 @@ func splitClauses(toks []Token) []clauseSeg {
 	// sawDelete / sawUsing: the first top-level USING of a DELETE is its
 	// clause for the extra relations; any later one belongs to a JOIN.
 	sawDelete, sawUsing := false, false
+	// sawFrom: ROWS FROM is a table item, so it can only appear once the
+	// FROM clause it sits in has started. See the guard that reads it.
+	sawFrom := false
 	type bound struct {
 		idx   int
 		name  string
@@ -355,7 +358,23 @@ func splitClauses(toks []Token) []clauseSeg {
 		// end of the FROM line otherwise.
 		// ROWS FROM (f(), g()): the FROM belongs to the ROWS, it does not
 		// start the FROM clause.
-		if t.Lower == "from" && i > 0 && toks[i-1].Kind == TokKeyword && toks[i-1].Lower == "rows" {
+		//
+		// Two conditions, because neither alone tells ROWS FROM apart
+		// from a column aliased "rows". ROWS FROM is a table item, so
+		// the FROM clause holding it has already started; and the
+		// grammar is "ROWS FROM ( ... )", so the parenthesis is
+		// mandatory. Testing the preceding "rows" alone swallowed the
+		// clause keyword in
+		//
+		//	select 'artists' as entity,
+		//	       count(distinct artist_id) as rows from chinook.artist
+		//
+		// which left the query with no FROM clause at all: the table
+		// ran on at the end of the select list's last line, and only
+		// when that list was wide enough to wrap, so sibling arms of
+		// the same UNION came out in two different shapes.
+		if t.Lower == "from" && i > 0 && toks[i-1].Kind == TokKeyword && toks[i-1].Lower == "rows" &&
+			sawFrom && i+1 < len(toks) && toks[i+1].Text == "(" {
 			continue
 		}
 		if sawDelete && !sawUsing && t.Lower == "using" {
@@ -382,6 +401,9 @@ func splitClauses(toks []Token) []clauseSeg {
 				}
 				if cw.name == "delete" {
 					sawDelete = true
+				}
+				if cw.name == "from" {
+					sawFrom = true
 				}
 				// Past the clause's own words: the INTO of "insert into"
 				// must not be taken for SELECT's INTO clause.
